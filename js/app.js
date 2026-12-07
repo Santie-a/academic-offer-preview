@@ -259,7 +259,7 @@ async function loadFile(file) {
     }
     saveSelection();
 
-    state.notices = state.notices.filter((n) => n.type !== 'diff' && n.type !== 'error');
+    state.notices = state.notices.filter((n) => n.type !== 'diff' && n.type !== 'error' && n.type !== 'warn');
     if (prevSig) {
       const diff = diffSignatures(prevSig, offerSignature(data));
       const total = diff.added.length + diff.removed.length + diff.changed.length;

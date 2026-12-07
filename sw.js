@@ -1,7 +1,7 @@
 // Service worker: permite abrir la app sin conexión una vez visitada.
 // Estrategia "red primero": siempre intenta la versión más reciente y,
 // si no hay conexión, usa la copia guardada.
-const CACHE = 'horario-v2';
+const CACHE = 'horario-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -18,7 +18,12 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => cache.addAll(ASSETS.map((url) => new Request(url, { cache: 'no-cache' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -34,7 +39,9 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
   event.respondWith(
-    fetch(request)
+    // no-cache: revalida con el servidor (respuesta 304 si no cambió) en vez de usar
+    // la copia de la caché HTTP del navegador, que en GitHub Pages dura 10 minutos.
+    fetch(request, { cache: 'no-cache' })
       .then((response) => {
         if (response.ok) {
           const copy = response.clone();
