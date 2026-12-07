@@ -92,3 +92,38 @@ test('detecta grupos nuevos, eliminados y con cambios', () => {
   assert.deepEqual(d.removed.map((g) => g.name), ['B']);
   assert.deepEqual(d.changed.map((g) => g.name), ['A']);
 });
+
+test('lee varias sesiones del mismo día en una celda (una por línea)', () => {
+  const r1 = row({ code: 11320008, name: 'MATHEMATICAL MODELING', group: 2, days: { 1: [11, 13] } });
+  r1[16] = '7:00\r\n11:00'; // jueves inicio
+  r1[17] = '9:00\r\n13:00'; // jueves fin
+  const r2 = row({ code: 5, name: 'RANGOS', days: {} });
+  r2[10] = '7:00 - 9:00\n14:00 - 16:00'; // lunes, rango por línea sin columna de fin
+  const offer = parseOffer(wb([HEADER, r1, r2]));
+  assert.deepEqual(offer.warnings, []);
+  const mm = offer.subjects.find((s) => s.code === '11320008');
+  assert.deepEqual(mm.components[0].groups[0].sessions, [
+    { day: 1, start: 660, end: 780 },
+    { day: 3, start: 420, end: 540 },
+    { day: 3, start: 660, end: 780 },
+  ]);
+  const rg = offer.subjects.find((s) => s.code === '5');
+  assert.deepEqual(rg.components[0].groups[0].sessions, [
+    { day: 0, start: 420, end: 540 },
+    { day: 0, start: 840, end: 960 },
+  ]);
+});
+
+test('advierte si las líneas de inicio y fin no coinciden', () => {
+  const r1 = row({ code: 1, name: 'A', days: {} });
+  r1[16] = '7:00\n11:00';
+  r1[17] = t(9);
+  const offer = parseOffer(wb([HEADER, r1]));
+  assert.equal(offer.warnings.length, 1);
+  assert.equal(offer.subjects[0].components[0].groups[0].sessions.length, 0);
+});
+
+test('unifica la mayúscula inicial del área', () => {
+  const offer = parseOffer(wb([HEADER, row({ code: 1, name: 'A', area: 'ciclo básico matemáticas 1' })]));
+  assert.equal(offer.subjects[0].area, 'Ciclo básico matemáticas 1');
+});

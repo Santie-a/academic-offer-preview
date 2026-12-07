@@ -25,6 +25,11 @@ function clean(s) {
   return String(s ?? '').replace(/\s+/g, ' ').trim();
 }
 
+/** "ciclo básico" -> "Ciclo básico": unifica áreas escritas con distinta mayúscula inicial. */
+function capFirst(s) {
+  return s.replace(/^\p{L}/u, (ch) => ch.toLocaleUpperCase('es'));
+}
+
 // ---------------------------------------------------------------- valores
 
 /** Devuelve minutos desde medianoche o null. Acepta fracciones de día de Excel y textos. */
@@ -191,6 +196,48 @@ function splitRange(v) {
   return a !== null && b !== null ? [a, b] : null;
 }
 
+function isBlank(v) {
+  return v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+}
+
+/** Separa una celda con varias horas en líneas ("7:00⏎11:00" = dos sesiones el mismo día). */
+function cellLines(v) {
+  if (typeof v !== 'string') return isBlank(v) ? [] : [v];
+  return v
+    .split(/\r\n|\r|\n|;/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Lee las celdas de inicio y fin de un día y devuelve los pares [inicio, fin] en minutos,
+ * o null si algo no se puede leer. Una celda puede traer varias sesiones, una por línea,
+ * ya sea con inicio y fin en columnas separadas o como rango ("7:00 - 9:00").
+ */
+function parseDayCells(a, b) {
+  const starts = cellLines(a);
+  const ends = cellLines(b);
+  const out = [];
+  if (ends.length && ends.length === starts.length) {
+    for (let i = 0; i < starts.length; i++) {
+      const start = parseTime(starts[i]);
+      const end = parseTime(ends[i]);
+      if (start === null || end === null || end <= start) return null;
+      out.push([start, end]);
+    }
+    return out;
+  }
+  if (!ends.length && starts.length) {
+    for (const s of starts) {
+      const range = splitRange(s);
+      if (!range || range[1] <= range[0]) return null;
+      out.push(range);
+    }
+    return out;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- nombres
 
 function commonWordPrefix(names) {
@@ -252,7 +299,7 @@ function buildOffer(sheet, header, date1904) {
     const code = parseCode(get(row, map.code));
     const programs = parsePrograms(get(row, map.program));
     const groupRaw = get(row, map.group);
-    const hasDayData = map.days.some((d) => get(row, d.startCol) !== undefined);
+    const hasDayData = map.days.some((d) => !isBlank(get(row, d.startCol)));
     // Filas de notas o firmas: sin código, programa, grupo ni horario.
     if (!code && !programs.length && (groupRaw === undefined || groupRaw === '') && !hasDayData) continue;
 
@@ -260,18 +307,13 @@ function buildOffer(sheet, header, date1904) {
     for (const d of map.days) {
       const a = get(row, d.startCol);
       const b = d.endCol >= 0 ? get(row, d.endCol) : undefined;
-      if ((a === undefined || a === '') && (b === undefined || b === '')) continue;
-      let start = parseTime(a);
-      let end = parseTime(b);
-      if (end === null) {
-        const range = splitRange(a);
-        if (range) [start, end] = range;
-      }
-      if (start === null || end === null || end <= start) {
+      if (isBlank(a) && isBlank(b)) continue;
+      const found = parseDayCells(a, b);
+      if (!found) {
         warnings.push({ row: r + 1, message: `Hora no reconocida en ${DAYS[d.day].long.toLowerCase()} (${name})` });
         continue;
       }
-      sessions.push({ day: d.day, start, end });
+      for (const [start, end] of found) sessions.push({ day: d.day, start, end });
     }
 
     records.push({
@@ -281,7 +323,7 @@ function buildOffer(sheet, header, date1904) {
       programs,
       level: clean(get(row, map.level)).replace(/^\d+\s*-\s*/, ''),
       semester: parseSemester(get(row, map.semester)),
-      area: clean(get(row, map.area)),
+      area: capFirst(clean(get(row, map.area))),
       sharedCodes: parseCodeList(get(row, map.shared)),
       group: groupRaw === undefined || groupRaw === '' ? '' : typeof groupRaw === 'number' ? String(Math.round(groupRaw)) : clean(groupRaw),
       startDate: parseDate(get(row, map.start), date1904),

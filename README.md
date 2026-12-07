@@ -27,6 +27,8 @@ La app busca automáticamente, en cualquier hoja del libro, una fila de encabeza
 
 - El orden de las columnas no importa y se toleran tildes, mayúsculas y espacios extra.
 - Las horas pueden venir como hora de Excel o como texto (`7:00`, `13:30`, `1:30 p. m.`).
+- Si una materia tiene dos clases el mismo día, se pueden escribir en la misma celda, una por línea (inicio `7:00⏎11:00`, fin `9:00⏎13:00`).
+- Las columnas de fechas (`FECHA INICIO`, `FECHA FIN`, `FECHAS CLASE`) son opcionales.
 - Los programas se separan por comas o “y” (`MA01, MA02, EC04 y FI01`).
 - Si aparecen columnas `DOCENTE`, `SALÓN` o `MODALIDAD`, también se muestran.
 - Las filas sin datos de materia (notas, firmas) se ignoran. Las horas que no se puedan leer se reportan en el menú del archivo.
