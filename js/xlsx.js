@@ -14,8 +14,10 @@ const utf8 = new TextDecoder('utf-8');
 
 /**
  * Lee un libro de Excel (.xlsx) y devuelve sus hojas como matrices de celdas.
+ * Además del valor, cada hoja trae `fmt`: el color de letra de las celdas que lo tienen
+ * (y de cada tramo de texto, si la celda mezcla colores), en `fmt[fila][columna]`.
  * @param {ArrayBuffer|Uint8Array} buffer
- * @returns {Promise<{date1904: boolean, sheets: {name: string, hidden: boolean, rows: any[][]}[]}>}
+ * @returns {Promise<{date1904: boolean, sheets: {name: string, hidden: boolean, rows: any[][], hiddenRows: number[], fmt: CellFmt[][]}[]}>}
  */
 export async function readWorkbook(buffer) {
   const files = await unzip(buffer, (name) => name.startsWith('xl/'));
@@ -28,9 +30,11 @@ export async function readWorkbook(buffer) {
   const date1904 = /<(?:\w+:)?workbookPr\b[^>]*\bdate1904\s*=\s*["'](?:1|true)["']/.test(workbookXml);
   const rels = parseRels(files.get('xl/_rels/workbook.xml.rels') || '', 'xl/');
 
-  let sst = [];
+  let sst = { texts: [], runs: [] };
   const sstPath = [...rels.values()].find((r) => /sharedStrings$/i.test(r.type))?.target || 'xl/sharedstrings.xml';
   if (files.has(sstPath)) sst = parseSharedStrings(files.get(sstPath));
+  const stylesPath = [...rels.values()].find((r) => /\/styles$/i.test(r.type))?.target || 'xl/styles.xml';
+  const xfFonts = files.has(stylesPath) ? parseStyles(files.get(stylesPath)) : [];
 
   const sheets = [];
   for (const m of workbookXml.matchAll(/<(?:\w+:)?sheet\b([^>]*?)\/?>/g)) {
@@ -38,12 +42,13 @@ export async function readWorkbook(buffer) {
     const relId = Object.entries(a).find(([k]) => k === 'id' || k.endsWith(':id'))?.[1];
     const target = rels.get(relId)?.target;
     if (!target || !files.has(target)) continue;
-    const { rows, hiddenRows } = parseSheet(files.get(target), sst);
+    const { rows, hiddenRows, fmt } = parseSheet(files.get(target), sst, xfFonts);
     sheets.push({
       name: decodeXml(a.name || ''),
       hidden: a.state === 'hidden' || a.state === 'veryHidden',
       rows,
       hiddenRows,
+      fmt,
     });
   }
   if (!sheets.length) throw new XlsxError('no-sheets', 'El libro no contiene hojas legibles.');
@@ -169,12 +174,53 @@ function textRuns(xml) {
   return decodeXml(s);
 }
 
-function parseSharedStrings(xml) {
-  const out = [];
-  for (const m of xml.matchAll(/<(?:\w+:)?si\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?si>)/g)) {
-    out.push(textRuns(m[1] || ''));
+/**
+ * Tramos de un texto enriquecido (<r>), con su color de letra:
+ * `undefined` si el tramo hereda la letra de la celda (sin <rPr>), `null` si usa el color automático.
+ * Devuelve null si el texto no tiene tramos.
+ */
+function richRuns(xml) {
+  if (!/<(?:\w+:)?r\b[\s>]/.test(xml)) return null;
+  const clean = xml.replace(/<(?:\w+:)?rPh\b[\s\S]*?<\/(?:\w+:)?rPh>/g, '');
+  const runs = [];
+  for (const m of clean.matchAll(/<(?:\w+:)?r\b[^>]*>([\s\S]*?)<\/(?:\w+:)?r>/g)) {
+    const rPr = /<(?:\w+:)?rPr\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?rPr>)/.exec(m[1]);
+    runs.push({ text: textRuns(m[1]), color: rPr ? fontColor(rPr[1] || '') : undefined });
   }
-  return out;
+  return runs.length ? runs : null;
+}
+
+function parseSharedStrings(xml) {
+  const texts = [];
+  const runs = [];
+  for (const m of xml.matchAll(/<(?:\w+:)?si\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?si>)/g)) {
+    texts.push(textRuns(m[1] || ''));
+    runs.push(richRuns(m[1] || ''));
+  }
+  return { texts, runs };
+}
+
+// Colores de la paleta antigua de Excel (atributo indexed) que se usan para resaltar.
+const INDEXED = { 2: 'FF0000', 3: '00FF00', 10: 'FF0000', 11: '00FF00', 16: '800000', 17: '008000', 53: 'FF6600', 60: '993300' };
+
+/** Color RGB (6 dígitos hexadecimales, sin canal alfa) de la etiqueta <color> dentro de una fuente, o null. */
+function fontColor(fontXml) {
+  const m = /<(?:\w+:)?color\b([^>]*?)\/?>/.exec(fontXml);
+  if (!m) return null;
+  const a = attrs(m[1]);
+  if (a.rgb && /^[0-9a-f]{6,8}$/i.test(a.rgb)) return a.rgb.slice(-6).toUpperCase();
+  if (a.indexed !== undefined) return INDEXED[a.indexed] || null;
+  return null; // colores del tema: no se interpretan
+}
+
+/** Para cada estilo de celda (índice s="…"), el color de su letra. */
+function parseStyles(xml) {
+  const block = (tag) => new RegExp(`<(?:\\w+:)?${tag}\\b[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?${tag}>`).exec(xml)?.[1] || '';
+  const fonts = [...block('fonts').matchAll(/<(?:\w+:)?font\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?font>)/g)].map((m) => fontColor(m[1] || ''));
+  return [...block('cellXfs').matchAll(/<(?:\w+:)?xf\b([^>]*?)(?:\/>|>)/g)].map((m) => {
+    const id = attrs(m[1]).fontId;
+    return id !== undefined ? fonts[parseInt(id, 10)] ?? null : null;
+  });
 }
 
 export function colIndex(ref) {
@@ -193,9 +239,13 @@ function parseRef(ref) {
   return m ? { c: colIndex(m[1]), r: parseInt(m[2], 10) - 1 } : null;
 }
 
-function parseSheet(xml, sst) {
+/**
+ * @typedef {{color: string|null, runs: {text: string, color: string|null|undefined}[]|null}} CellFmt
+ */
+function parseSheet(xml, sst, xfFonts = []) {
   const rows = [];
   const hiddenRows = [];
+  const fmt = [];
   const body = /<(?:\w+:)?sheetData\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?sheetData>)/.exec(xml)?.[1] || '';
 
   let nextRow = 0;
@@ -216,13 +266,18 @@ function parseSheet(xml, sst) {
 
       const type = ca.t || 'n';
       let value;
+      let runs = null;
       if (type === 'inlineStr') {
         value = textRuns(inner);
+        runs = richRuns(inner);
       } else {
         const vm = /<(?:\w+:)?v\b[^>]*>([\s\S]*?)<\/(?:\w+:)?v>/.exec(inner);
         if (!vm) continue;
         const raw = decodeXml(vm[1]);
-        if (type === 's') value = sst[parseInt(raw, 10)];
+        if (type === 's') {
+          value = sst.texts[parseInt(raw, 10)];
+          runs = sst.runs[parseInt(raw, 10)] || null;
+        }
         else if (type === 'str' || type === 'd') value = raw;
         else if (type === 'b') value = raw === '1' || raw === 'true';
         else if (type === 'e') value = null;
@@ -231,7 +286,11 @@ function parseSheet(xml, sst) {
           value = raw.trim() !== '' && Number.isFinite(num) ? num : raw;
         }
       }
-      if (value !== undefined && value !== null && value !== '') row[col] = value;
+      if (value !== undefined && value !== null && value !== '') {
+        row[col] = value;
+        const color = ca.s !== undefined ? xfFonts[parseInt(ca.s, 10)] ?? null : null;
+        if (color || runs?.some((x) => x.color)) (fmt[r] ||= [])[col] = { color, runs };
+      }
     }
     rows[r] = row;
   }
@@ -253,5 +312,5 @@ function parseSheet(xml, sst) {
       }
     }
   }
-  return { rows, hiddenRows };
+  return { rows, hiddenRows, fmt };
 }

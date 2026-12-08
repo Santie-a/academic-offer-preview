@@ -13,6 +13,7 @@ Previsualizador de la oferta académica y planificador automático de horario. F
   - **Cruces**: si no existe ninguna combinación sin cruces, muestra la que menos se cruza (bloques en rojo), indica qué materias siempre se cruzan y en qué horario, si la causa son los grupos que fijaste, y qué materia quitar para resolverlo.
   - Indicador **“Cabe / Se cruza”** en la oferta según lo que ya tienes, y filtro *Solo las que caben*.
   - Respeta grupos sin horario (pasantías, trabajos de grado) y clases que solo se dictan en **fechas específicas** (columna *FECHAS CLASE*).
+- **Monitorías**: las horas escritas en **rojo** en el Excel se muestran como monitoría (etiqueta *Monitoría* en la oferta y bloque punteado en el horario). Cada materia con monitoría se puede agregar completa o **solo la monitoría**, por ejemplo si vas a ser monitor; se cambia con *Clase completa / Solo monitoría* en la tarjeta de la materia. Si varios grupos comparten la misma monitoría, cuenta como una sola opción. La exportación a calendario crea eventos aparte para la monitoría.
 - **Proyecciones**: guarda varias versiones de tu horario con nombre (p. ej. “Plan mañanas”, “Con electiva”), con sus grupos exactos. Desde la lista puedes compararlas con una vista previa en miniatura, abrir cualquiera, renombrarla, eliminarla o compartirla por enlace. Si modificas una proyección abierta, la barra indica “cambios sin guardar” y puedes actualizarla con un toque. Cuando cargas una versión nueva del Excel, cada proyección indica si sigue al día o si alguno de sus grupos cambió de horario o desapareció.
   - Se guardan en el navegador (`localStorage`). El enlace para compartir lleva solo los códigos de materia y números de grupo (no incluye la oferta): quien lo abre lo ve con su propia copia del Excel, y así también puedes pasar una proyección del computador al celular.
 - **Nuevas versiones del Excel**: al cargar una versión actualizada se conserva tu selección y se muestra qué grupos son nuevos, cuáles cambiaron de horario y cuáles desaparecieron, resaltando los que afectan tus materias.
@@ -31,6 +32,7 @@ La app busca automáticamente, en cualquier hoja del libro, una fila de encabeza
 - Las columnas de fechas (`FECHA INICIO`, `FECHA FIN`, `FECHAS CLASE`) son opcionales.
 - Los programas se separan por comas o “y” (`MA01, MA02, EC04 y FI01`).
 - Si aparecen columnas `DOCENTE`, `SALÓN` o `MODALIDAD`, también se muestran.
+- Una hora en letra roja (cualquier tono de rojo) se toma como monitoría. Si una celda tiene varias horas con distintos colores, cada línea toma el color de su texto.
 - Las filas sin datos de materia (notas, firmas) se ignoran. Las horas que no se puedan leer se reportan en el menú del archivo.
 
 Si el archivo es `.xls` (formato antiguo), ábrelo en Excel y guárdalo como `.xlsx`.

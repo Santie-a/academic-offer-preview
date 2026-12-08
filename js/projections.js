@@ -1,13 +1,13 @@
 // Proyecciones: versiones guardadas del horario (materias + grupos exactos).
 // Lógica pura, sin DOM, para poder probarla en Node.
 
-import { groupWhen } from './parser.js';
+import { groupWhen, subjectView } from './parser.js';
 
-/** Huella de una selección (materias y grupos fijados), sin importar el orden. */
+/** Huella de una selección (materias, modo y grupos fijados), sin importar el orden. */
 export function selectionSignature(selection) {
   return JSON.stringify(
     [...(selection || [])]
-      .map((e) => [e.key, Object.entries(e.pins || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))])
+      .map((e) => [e.key, Object.entries(e.pins || {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), e.mode || ''])
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
 }
@@ -30,6 +30,7 @@ export function buildProjection({ id, name, selection, option, offerFile = '', n
     color: e.color,
     name: e.name,
     pins: pinsByKey[e.key] ? { ...pinsByKey[e.key] } : { ...(e.pins || {}) },
+    ...(e.mode ? { mode: e.mode } : {}),
   }));
   return {
     id,
@@ -55,7 +56,7 @@ export function evaluateProjection(proj, subjectsByKey) {
   const missingGroups = [];
   const changedGroups = [];
   for (const e of proj.selection) {
-    const subject = subjectsByKey.get(e.key);
+    const subject = subjectView(subjectsByKey.get(e.key), e.mode);
     if (!subject) {
       missingSubjects.push(e.name || e.key);
       continue;
@@ -79,7 +80,9 @@ export function evaluateProjection(proj, subjectsByKey) {
 /** Selección lista para usar: descarta grupos fijados que ya no existen (pasan a automático). */
 export function restoreSelection(proj, subjectsByKey) {
   return proj.selection.map((e) => {
-    const subject = subjectsByKey.get(e.key);
+    const base = subjectsByKey.get(e.key);
+    const mode = e.mode === 'monitoria' && (!base || base.monitoria) ? 'monitoria' : undefined;
+    const subject = subjectView(base, mode);
     const pins = {};
     if (subject) {
       for (const [compKey, gid] of Object.entries(e.pins || {})) {
@@ -87,7 +90,7 @@ export function restoreSelection(proj, subjectsByKey) {
         if (comp?.groups.some((g) => g.id === gid)) pins[compKey] = gid;
       }
     }
-    return { key: e.key, color: e.color, name: subject?.displayName || e.name, pins };
+    return { key: e.key, color: e.color, name: subject?.displayName || e.name, pins, ...(mode ? { mode } : {}) };
   });
 }
 
@@ -113,14 +116,16 @@ function fromBase64Url(s) {
  */
 export function encodeShare(proj, subjectsByKey) {
   const s = proj.selection.map((e) => {
-    const subject = subjectsByKey.get(e.key);
+    const subject = subjectView(subjectsByKey.get(e.key), e.mode);
     const labels = subject
       ? subject.components.map((c) => {
           const gid = e.pins?.[c.key];
           return c.groups.find((g) => g.id === gid)?.label ?? null;
         })
       : [];
-    return [e.key, labels, e.name || subject?.displayName || ''];
+    const item = [e.key, labels, e.name || subject?.displayName || ''];
+    if (e.mode === 'monitoria') item.push('m'); // solo la monitoría
+    return item;
   });
   return toBase64Url(JSON.stringify({ v: 1, n: proj.name, s }));
 }
@@ -131,7 +136,12 @@ export function decodeShare(code) {
     if (data?.v !== 1 || !Array.isArray(data.s)) return null;
     const items = data.s
       .filter((x) => Array.isArray(x) && typeof x[0] === 'string')
-      .map(([key, labels, name]) => ({ key, labels: Array.isArray(labels) ? labels : [], name: typeof name === 'string' ? name : '' }));
+      .map(([key, labels, name, mode]) => ({
+        key,
+        labels: Array.isArray(labels) ? labels : [],
+        name: typeof name === 'string' ? name : '',
+        ...(mode === 'm' ? { mode: 'monitoria' } : {}),
+      }));
     if (!items.length) return null;
     return { name: typeof data.n === 'string' && data.n.trim() ? data.n.trim().slice(0, 80) : 'Proyección compartida', items };
   } catch {
@@ -142,7 +152,9 @@ export function decodeShare(code) {
 /** Convierte una proyección compartida en una selección con grupos fijados según la oferta cargada. */
 export function selectionFromShare(shared, subjectsByKey) {
   return shared.items.map((it, i) => {
-    const subject = subjectsByKey.get(it.key);
+    const base = subjectsByKey.get(it.key);
+    const mode = it.mode === 'monitoria' && base?.monitoria ? 'monitoria' : undefined;
+    const subject = subjectView(base, mode);
     const pins = {};
     if (subject) {
       subject.components.forEach((c, ci) => {
@@ -151,6 +163,6 @@ export function selectionFromShare(shared, subjectsByKey) {
         if (g) pins[c.key] = g.id;
       });
     }
-    return { key: it.key, color: i, name: subject?.displayName || it.name, pins };
+    return { key: it.key, color: i, name: subject?.displayName || it.name, pins, ...(mode ? { mode } : {}) };
   });
 }

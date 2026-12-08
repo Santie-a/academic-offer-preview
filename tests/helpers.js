@@ -68,22 +68,48 @@ function colName(i) {
   return s;
 }
 
-/** Crea un .xlsx con una hoja a partir de una matriz de valores. */
+const runXml = (run) => {
+  const rPr = run.color === undefined ? '' : run.color === null ? '<rPr><sz val="10"/></rPr>' : `<rPr><color rgb="FF${run.color}"/></rPr>`;
+  return `<r>${rPr}<t xml:space="preserve">${xmlEsc(run.text)}</t></r>`;
+};
+
+/**
+ * Crea un .xlsx con una hoja a partir de una matriz de valores.
+ * Una celda puede ser un valor, `{ v, color }` (letra de color, RRGGBB) o
+ * `{ runs: [{ text, color }], color }` (texto enriquecido; color undefined = hereda de la celda).
+ */
 export function makeXlsx(rows, { sheetName = 'OFERTA', merges = [] } = {}) {
   const strings = [];
   const idx = new Map();
+  const colors = [];
+  const styleOf = (color) => {
+    if (!color) return '';
+    if (!colors.includes(color)) colors.push(color);
+    return ` s="${colors.indexOf(color) + 1}"`;
+  };
+  const sharedIndex = (key, xml) => {
+    if (!idx.has(key)) {
+      idx.set(key, strings.length);
+      strings.push(xml);
+    }
+    return idx.get(key);
+  };
   const sheetRows = rows
     .map((row, r) => {
       const cells = row
-        .map((v, c) => {
-          if (v === null || v === undefined) return '';
+        .map((cell, c) => {
+          if (cell === null || cell === undefined) return '';
           const ref = `${colName(c)}${r + 1}`;
-          if (typeof v === 'number') return `<c r="${ref}"><v>${v}</v></c>`;
-          if (!idx.has(v)) {
-            idx.set(v, strings.length);
-            strings.push(v);
+          const isObj = typeof cell === 'object';
+          const v = isObj ? cell.v : cell;
+          const s = styleOf(isObj ? cell.color : null);
+          if (isObj && cell.runs) {
+            const i = sharedIndex(JSON.stringify(cell.runs), cell.runs.map(runXml).join(''));
+            return `<c r="${ref}"${s} t="s"><v>${i}</v></c>`;
           }
-          return `<c r="${ref}" t="s"><v>${idx.get(v)}</v></c>`;
+          if (typeof v === 'number') return `<c r="${ref}"${s}><v>${v}</v></c>`;
+          const i = sharedIndex(v, `<t xml:space="preserve">${xmlEsc(v)}</t>`);
+          return `<c r="${ref}"${s} t="s"><v>${i}</v></c>`;
         })
         .join('');
       return `<row r="${r + 1}">${cells}</row>`;
@@ -93,8 +119,9 @@ export function makeXlsx(rows, { sheetName = 'OFERTA', merges = [] } = {}) {
   return zip({
     '[Content_Types].xml': '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
     'xl/workbook.xml': `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xmlEsc(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    'xl/_rels/workbook.xml.rels': '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>',
-    'xl/sharedStrings.xml': `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${strings.map((s) => `<si><t xml:space="preserve">${xmlEsc(s)}</t></si>`).join('')}</sst>`,
+    'xl/_rels/workbook.xml.rels': '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+    'xl/sharedStrings.xml': `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${strings.map((x) => `<si>${x}</si>`).join('')}</sst>`,
+    'xl/styles.xml': `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="${colors.length + 1}"><font><sz val="11"/><name val="Calibri"/></font>${colors.map((c) => `<font><sz val="11"/><color rgb="FF${c}"/><name val="Calibri"/></font>`).join('')}</fonts><cellXfs count="${colors.length + 1}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${colors.map((_, i) => `<xf numFmtId="0" fontId="${i + 1}" fillId="0" borderId="0" xfId="0" applyFont="1"/>`).join('')}</cellXfs></styleSheet>`,
     'xl/worksheets/sheet1.xml': `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetRows}</sheetData>${mergeXml}</worksheet>`,
   });
 }
