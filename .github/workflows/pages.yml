@@ -37,8 +37,13 @@ jobs:
           mkdir -p _site
           cp -r index.html manifest.webmanifest sw.js .nojekyll css js icons _site/
       - uses: actions/configure-pages@v5
+      # Un nombre por intento: al volver a ejecutar el job ("Re-run failed jobs") se sube
+      # otro paquete al mismo run, y deploy-pages falla si encuentra dos con el mismo nombre.
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+          name: github-pages-${{ github.run_attempt }}
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
