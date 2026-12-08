@@ -2,6 +2,9 @@
 // componentes (p. ej. laboratorio / magistral) y grupos con sesiones.
 // No depende del DOM: se puede probar en Node.
 
+/** Sube cuando cambia lo que el lector extrae: una oferta guardada con otra versión se debe volver a leer. */
+export const PARSER_VERSION = 2;
+
 export const DAYS = [
   { idx: 0, key: 'LUNES', short: 'Lun', tiny: 'Lu', long: 'Lunes' },
   { idx: 1, key: 'MARTES', short: 'Mar', tiny: 'Ma', long: 'Martes' },
@@ -210,7 +213,7 @@ function cellLines(v) {
 }
 
 /**
- * Lee las celdas de inicio y fin de un día y devuelve los pares [inicio, fin] en minutos,
+ * Lee las celdas de inicio y fin de un día y devuelve [inicio, fin, línea] en minutos,
  * o null si algo no se puede leer. Una celda puede traer varias sesiones, una por línea,
  * ya sea con inicio y fin en columnas separadas o como rango ("7:00 - 9:00").
  */
@@ -223,19 +226,100 @@ function parseDayCells(a, b) {
       const start = parseTime(starts[i]);
       const end = parseTime(ends[i]);
       if (start === null || end === null || end <= start) return null;
-      out.push([start, end]);
+      out.push([start, end, i]);
     }
     return out;
   }
   if (!ends.length && starts.length) {
-    for (const s of starts) {
-      const range = splitRange(s);
+    for (let i = 0; i < starts.length; i++) {
+      const range = splitRange(starts[i]);
       if (!range || range[1] <= range[0]) return null;
-      out.push(range);
+      out.push([...range, i]);
     }
     return out;
   }
   return null;
+}
+
+// ---------------------------------------------------------------- monitorías
+
+/**
+ * En la oferta, las horas de monitoría se escriben con letra roja. Se acepta cualquier
+ * rojo (C00000, FF0000, 800000…): mucho rojo y poco verde y azul.
+ */
+export function isMonitoriaColor(hex) {
+  if (!hex || !/^[0-9a-f]{6}$/i.test(hex)) return false;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return r >= 0x80 && g <= 0x50 && b <= 0x50;
+}
+
+/**
+ * Color de cada línea no vacía de una celda (en el mismo orden que cellLines).
+ * Si la celda mezcla colores (texto enriquecido), cada línea toma el color de su primer carácter.
+ */
+function lineColors(fmt) {
+  if (!fmt) return [];
+  if (!fmt.runs) return null; // un solo color para toda la celda
+  const colors = [];
+  let line = 0;
+  let started = false;
+  for (const run of fmt.runs) {
+    const color = run.color === undefined ? fmt.color : run.color;
+    run.text.split(/\r\n|\r|\n|;/).forEach((part, i) => {
+      if (i > 0 && started) {
+        line++;
+        started = false;
+      }
+      if (!started && part.trim()) {
+        colors[line] = color;
+        started = true;
+      }
+    });
+  }
+  return colors;
+}
+
+function lineColor(fmt, i) {
+  if (!fmt) return null;
+  const colors = lineColors(fmt);
+  return colors === null ? fmt.color : colors[i] ?? null;
+}
+
+/** Componentes de una materia con solo sus monitorías (grupos con la misma monitoría se unen). */
+function monitoriaComponents(components) {
+  const out = [];
+  for (const c of components) {
+    const byWhen = new Map();
+    for (const g of c.groups) {
+      const sessions = g.sessions.filter((x) => x.kind === 'monitoria');
+      if (!sessions.length) continue;
+      const mon = { ...g, sessions };
+      const when = groupWhen(mon);
+      const prev = byWhen.get(when);
+      if (prev) {
+        prev.labels.push(g.label);
+        prev.label = prev.labels.join(', ');
+        continue;
+      }
+      byWhen.set(when, {
+        ...mon,
+        id: `${g.id}|monitoria`,
+        labels: [g.label],
+        minutes: sessions.reduce((t, x) => t + x.end - x.start, 0),
+      });
+    }
+    if (byWhen.size) out.push({ ...c, groups: [...byWhen.values()] });
+  }
+  return out;
+}
+
+/**
+ * La materia como se planifica según el modo elegido: completa (clase y monitoría)
+ * o solo la monitoría (por ejemplo, para quien la va a dictar).
+ */
+export function subjectView(subject, mode) {
+  if (!subject || mode !== 'monitoria' || !subject.monitoria) return subject;
+  return { ...subject, components: subject.monitoria.components, mode: 'monitoria' };
 }
 
 // ---------------------------------------------------------------- nombres
@@ -289,6 +373,7 @@ export function parseOffer(workbook) {
 function buildOffer(sheet, header, date1904) {
   const { map } = header;
   const get = (row, col) => (col >= 0 ? row[col] : undefined);
+  const fmtAt = (r, col) => (col >= 0 ? sheet.fmt?.[r]?.[col] : undefined);
   const warnings = [];
   const records = [];
 
@@ -313,7 +398,12 @@ function buildOffer(sheet, header, date1904) {
         warnings.push({ row: r + 1, message: `Hora no reconocida en ${DAYS[d.day].long.toLowerCase()} (${name})` });
         continue;
       }
-      for (const [start, end] of found) sessions.push({ day: d.day, start, end });
+      for (const [start, end, line] of found) {
+        const ses = { day: d.day, start, end };
+        const red = isMonitoriaColor(lineColor(fmtAt(r, d.startCol), line)) || isMonitoriaColor(lineColor(fmtAt(r, d.endCol), line));
+        if (red) ses.kind = 'monitoria';
+        sessions.push(ses);
+      }
     }
 
     records.push({
@@ -403,7 +493,7 @@ function buildOffer(sheet, header, date1904) {
     }
     g.rows.push(rec.row);
     for (const ses of rec.sessions) {
-      if (!g.sessions.some((x) => x.day === ses.day && x.start === ses.start && x.end === ses.end)) g.sessions.push(ses);
+      if (!g.sessions.some((x) => x.day === ses.day && x.start === ses.start && x.end === ses.end && x.kind === ses.kind)) g.sessions.push(ses);
     }
   }
 
@@ -431,18 +521,21 @@ function buildOffer(sheet, header, date1904) {
     });
 
     const programs = [...s.programs].sort();
+    const finalComps = comps.map((c) => ({ ...c, displayLabel: titleCase(c.label) }));
+    const monComps = monitoriaComponents(finalComps);
     out.push({
       key: s.key,
       code: s.code,
       name,
       displayName: titleCase(name),
-      search: norm([name, ...s.names, s.code, ...s.sharedCodes, s.area].join(' ')),
+      search: norm([name, ...s.names, s.code, ...s.sharedCodes, s.area, monComps.length ? 'monitoria' : ''].join(' ')),
       sharedCodes: [...s.sharedCodes],
       level: s.level,
       semester: s.semester,
       area: s.area,
       programs,
-      components: comps.map((c) => ({ ...c, displayLabel: titleCase(c.label) })),
+      components: finalComps,
+      monitoria: monComps.length ? { components: monComps } : null,
     });
   }
   out.sort((a, b) => a.displayName.localeCompare(b.displayName, 'es'));
@@ -452,6 +545,7 @@ function buildOffer(sheet, header, date1904) {
   const semesters = [...new Set(out.flatMap((s) => s.semester.nums))].sort((a, b) => a - b);
 
   return {
+    version: PARSER_VERSION,
     sheetName: sheet.name,
     subjects: out,
     programs,
@@ -462,6 +556,7 @@ function buildOffer(sheet, header, date1904) {
       subjects: out.length,
       groups: groups.length,
       unscheduled: groups.filter((g) => !g.sessions.length).length,
+      monitorias: out.filter((s) => s.monitoria).length,
     },
     warnings,
   };
@@ -469,7 +564,7 @@ function buildOffer(sheet, header, date1904) {
 
 /** Texto que resume cuándo se dicta un grupo; cambia si cambia su horario o sus fechas. */
 export function groupWhen(g) {
-  return g.sessions.map((x) => `${x.day}@${x.start}-${x.end}`).join(',') + `|${(g.dates || []).join(',')}|${g.startDate || ''}-${g.endDate || ''}`;
+  return g.sessions.map((x) => `${x.day}@${x.start}-${x.end}${x.kind === 'monitoria' ? 'm' : ''}`).join(',') + `|${(g.dates || []).join(',')}|${g.startDate || ''}-${g.endDate || ''}`;
 }
 
 /** Huella de cada grupo, para detectar cambios entre versiones del archivo. */

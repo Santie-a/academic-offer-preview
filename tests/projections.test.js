@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseOffer } from '../js/parser.js';
+import { parseOffer, subjectView } from '../js/parser.js';
+import { readWorkbook } from '../js/xlsx.js';
 import { plan } from '../js/scheduler.js';
 import {
   selectionSignature,
@@ -11,7 +12,7 @@ import {
   decodeShare,
   selectionFromShare,
 } from '../js/projections.js';
-import { HEADER, row } from './helpers.js';
+import { HEADER, row, makeXlsx } from './helpers.js';
 
 const wb = (rows) => ({ date1904: false, sheets: [{ name: 'OFERTA', hidden: false, rows }] });
 const index = (offer) => new Map(offer.subjects.map((s) => [s.key, s]));
@@ -86,4 +87,29 @@ test('enlace para compartir: ida y vuelta, con tildes', () => {
 test('decodeShare rechaza enlaces inválidos', () => {
   assert.equal(decodeShare('no-es-valido'), null);
   assert.equal(decodeShare(''), null);
+});
+
+test('el modo "solo monitoría" se guarda, se restaura y viaja en el enlace', async () => {
+  const r1 = row({ code: 9, name: 'CÁLCULO 1', group: 1, days: { 0: [11, 13], 2: [13, 15] } });
+  r1[10] = { v: r1[10], color: 'C00000' };
+  r1[11] = { v: r1[11], color: 'C00000' };
+  const offer = parseOffer(await readWorkbook(makeXlsx([HEADER, r1])));
+  const byKey = index(offer);
+  const selection = [{ key: 'c:9', color: 0, name: 'Cálculo 1', pins: {}, mode: 'monitoria' }];
+  assert.notEqual(selectionSignature(selection), selectionSignature([{ ...selection[0], mode: undefined }]));
+
+  const option = plan([{ subject: subjectView(byKey.get('c:9'), 'monitoria'), pins: {} }]).options[0];
+  const p = buildProjection({ id: 'p1', name: 'Monitor', selection, option });
+  assert.equal(p.selection[0].mode, 'monitoria');
+  assert.equal(p.selection[0].pins['CALCULO 1'], 'c:9|CALCULO 1|1|monitoria');
+  assert.deepEqual(p.blocks, [{ day: 0, start: 660, end: 780, key: 'c:9' }]);
+  assert.equal(evaluateProjection(p, byKey).ok, true);
+  assert.deepEqual(restoreSelection(p, byKey)[0], { ...p.selection[0] });
+
+  const sel = selectionFromShare(decodeShare(encodeShare(p, byKey)), byKey);
+  assert.equal(selectionSignature(sel), selectionSignature(p.selection));
+
+  // Si la nueva oferta ya no tiene monitoría, la materia vuelve a ser completa.
+  const plain = index(parseOffer(wb([HEADER, row({ code: 9, name: 'CÁLCULO 1', group: 1, days: { 2: [13, 15] } })])));
+  assert.equal(restoreSelection(p, plain)[0].mode, undefined);
 });

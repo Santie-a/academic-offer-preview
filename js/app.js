@@ -1,5 +1,5 @@
 import { readWorkbook } from './xlsx.js';
-import { parseOffer, DAYS, norm, titleCase, offerSignature, diffSignatures } from './parser.js';
+import { parseOffer, DAYS, norm, titleCase, offerSignature, diffSignatures, subjectView, PARSER_VERSION } from './parser.js';
 import { plan, hasSolution, overlapsBetween, SORTS } from './scheduler.js';
 import { buildIcs } from './ics.js';
 import {
@@ -26,7 +26,10 @@ const fmtHours = (min) => {
 const fmtDate = (iso) =>
   new Date(`${iso}T12:00:00`).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }).replace('.', '');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const sessionText = (s) => `${DAYS[s.day].tiny} ${fmtRange(s.start, s.end)}`;
+const isMon = (s) => s.kind === 'monitoria';
+const sessionText = (s) => `${DAYS[s.day].tiny} ${fmtRange(s.start, s.end)}${isMon(s) ? ' (monitoría)' : ''}`;
+/** Igual que sessionText, en HTML: la monitoría se marca con una etiqueta. */
+const sessionHtml = (s) => (isMon(s) ? `<span class="mon">${DAYS[s.day].tiny} ${fmtRange(s.start, s.end)} <span class="mon-tag">Monitoría</span></span>` : esc(sessionText(s)));
 const hoverCapable = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
 const ICON = {
@@ -111,7 +114,12 @@ let fitCache = { sig: '', map: new Map() };
 
 function loadState() {
   const offer = store.get(KEYS.offer, null);
-  if (offer?.data?.subjects) state.offer = offer;
+  if (offer?.data?.subjects) {
+    state.offer = offer;
+    if ((offer.data.version || 1) < PARSER_VERSION) {
+      state.notices.push({ type: 'stale', text: 'La app se actualizó y ahora distingue las monitorías. Vuelve a cargar el Excel de la oferta para verlas: tu selección se conserva.' });
+    }
+  }
   state.selection = store.get(KEYS.selection, []).filter((s) => s && s.key);
   state.prefs = { ...state.prefs, ...store.get(KEYS.prefs, {}) };
   state.ui = { ...state.ui, ...store.get(KEYS.ui, {}), query: '' };
@@ -148,14 +156,21 @@ function indexOffer() {
 
 // ---------------------------------------------------------------- planificación
 
+/** La materia como está en el horario: completa o solo la monitoría, según su modo. */
+function viewOf(key) {
+  return subjectView(subjectsByKey.get(key), selEntry(key)?.mode);
+}
+
+const isMonOnly = (key) => viewOf(key)?.mode === 'monitoria';
+
 function planItems() {
   return state.selection
     .filter((s) => subjectsByKey.has(s.key))
-    .map((s) => ({ subject: subjectsByKey.get(s.key), pins: s.pins || {} }));
+    .map((s) => ({ subject: viewOf(s.key), pins: s.pins || {} }));
 }
 
 function selectionSig() {
-  return JSON.stringify([state.selection.map((s) => [s.key, s.pins]), state.prefs, state.offer?.meta.loadedAt]);
+  return JSON.stringify([state.selection.map((s) => [s.key, s.pins, s.mode || '']), state.prefs, state.offer?.meta.loadedAt]);
 }
 
 function currentPlan() {
@@ -175,13 +190,14 @@ function currentOption() {
 }
 
 /** ¿La materia cabe sin cruces junto a lo que ya está seleccionado? */
-function fitsSubject(subject) {
+function fitsSubject(subject, mode) {
   const sig = selectionSig();
   if (fitCache.sig !== sig) fitCache = { sig, map: new Map() };
-  if (!fitCache.map.has(subject.key)) {
-    fitCache.map.set(subject.key, hasSolution([...planItems(), { subject, pins: {} }]));
+  const k = `${subject.key}|${mode || ''}`;
+  if (!fitCache.map.has(k)) {
+    fitCache.map.set(k, hasSolution([...planItems(), { subject: subjectView(subject, mode), pins: {} }]));
   }
-  return fitCache.map.get(subject.key);
+  return fitCache.map.get(k);
 }
 
 const isSelected = (key) => state.selection.some((s) => s.key === key);
@@ -198,17 +214,32 @@ function nextColor() {
   return state.selection.length % HUES.length;
 }
 
-function addSubject(key, pins = {}) {
+function addSubject(key, pins = {}, mode) {
   const subject = subjectsByKey.get(key);
   if (!subject) return;
   const existing = selEntry(key);
   if (existing) {
     existing.pins = { ...existing.pins, ...pins };
   } else {
-    state.selection.push({ key, color: nextColor(), pins, name: subject.displayName });
-    toast(`${subject.displayName} agregada`);
+    const monOnly = mode === 'monitoria' && subject.monitoria;
+    state.selection.push({ key, color: nextColor(), pins, name: subject.displayName, ...(monOnly ? { mode: 'monitoria' } : {}) });
+    toast(monOnly ? `Monitoría de ${subject.displayName} agregada` : `${subject.displayName} agregada`);
   }
   saveSelection();
+}
+
+/** Cambia entre la materia completa y solo su monitoría. Los grupos fijados se liberan. */
+function setMode(key, mode) {
+  const e = selEntry(key);
+  const subject = subjectsByKey.get(key);
+  if (!e || !subject) return;
+  const next = mode === 'monitoria' && subject.monitoria ? 'monitoria' : undefined;
+  if ((e.mode || undefined) === next) return;
+  if (next) e.mode = next;
+  else delete e.mode;
+  e.pins = {};
+  saveSelection();
+  toast(next ? `${subject.displayName}: solo la monitoría` : `${subject.displayName}: clase completa`);
 }
 
 function removeSubject(key) {
@@ -246,7 +277,8 @@ async function loadFile(file) {
     // Limpiar grupos fijados que ya no existen.
     const lostPins = [];
     for (const e of state.selection) {
-      const subject = subjectsByKey.get(e.key);
+      if (e.mode && !subjectsByKey.get(e.key)?.monitoria) delete e.mode;
+      const subject = viewOf(e.key);
       if (!subject) continue;
       for (const [compKey, gid] of Object.entries(e.pins || {})) {
         const comp = subject.components.find((c) => c.key === compKey);
@@ -259,7 +291,7 @@ async function loadFile(file) {
     }
     saveSelection();
 
-    state.notices = state.notices.filter((n) => n.type !== 'diff' && n.type !== 'error' && n.type !== 'warn');
+    state.notices = state.notices.filter((n) => n.type !== 'diff' && n.type !== 'error' && n.type !== 'warn' && n.type !== 'stale');
     if (prevSig) {
       const diff = diffSignatures(prevSig, offerSignature(data));
       const total = diff.added.length + diff.removed.length + diff.changed.length;
@@ -410,7 +442,7 @@ function groupLines(subject) {
   return subject.components
     .flatMap((c) =>
       c.groups.map((g) => {
-        const when = g.sessions.length ? g.sessions.map(sessionText).join(' · ') : '<em>Sin horario definido</em>';
+        const when = g.sessions.length ? g.sessions.map(sessionHtml).join(' · ') : '<em>Sin horario definido</em>';
         const tag = `${multi ? `${esc(c.displayLabel)} ` : ''}G${esc(g.label || '–')}`;
         return `<li data-preview="${esc(g.id)}" data-key="${esc(subject.key)}"><span class="gtag">${tag}</span><span>${when}${g.dates.length ? ` <span class="muted">(${g.dates.length} fechas)</span>` : ''}</span></li>`;
       }),
@@ -433,7 +465,7 @@ function renderSubjectList() {
       .map((s) => {
         const selected = isSelected(s.key);
         let badge = '';
-        if (selected) badge = `<span class="fit fit-in" style="--h:${hueOf(s.key)}">En tu horario</span>`;
+        if (selected) badge = `<span class="fit fit-in" style="--h:${hueOf(s.key)}">${isMonOnly(s.key) ? 'Monitoría en tu horario' : 'En tu horario'}</span>`;
         else if (canFit) badge = fitsSubject(s) ? `<span class="fit fit-yes">Cabe</span>` : `<span class="fit fit-no">Se cruza</span>`;
         const meta = [s.code, semesterText(s), s.area].filter(Boolean).map(esc).join(' · ');
         return `<article class="subj${selected ? ' is-selected' : ''}" style="--h:${selected ? hueOf(s.key) : 220}" data-action="open" data-key="${esc(s.key)}">
@@ -560,7 +592,7 @@ function optionBlocks(option) {
   const conflictIds = new Set(option.conflicts.flatMap((c) => [c.a.groupId, c.b.groupId]));
   const blocks = [];
   for (const p of option.picks) {
-    const subject = subjectsByKey.get(p.subjectKey);
+    const subject = viewOf(p.subjectKey);
     const comp = subject.components.find((c) => c.key === p.compKey);
     for (const s of p.group.sessions) {
       blocks.push({
@@ -568,7 +600,7 @@ function optionBlocks(option) {
         key: p.subjectKey,
         hue: hueOf(p.subjectKey),
         title: subject.displayName,
-        sub: `${comp.displayLabel ? `${comp.displayLabel} · ` : ''}G${p.group.label || '–'}`,
+        sub: `${isMon(s) ? 'Monitoría · ' : ''}${comp.displayLabel ? `${comp.displayLabel} · ` : ''}G${p.group.label || '–'}`,
         partial: p.group.dates.length > 0,
         conflict: conflictIds.has(p.group.id) && option.conflicts.some((c) => (c.a.groupId === p.group.id || c.b.groupId === p.group.id) && c.overlaps.some((o) => o.day === s.day && o.start < s.end && s.start < o.end)),
       });
@@ -641,10 +673,10 @@ function renderCalendar(option) {
       const html = items
         .map((b) => {
           const style = `--h:${b.hue};top:${pct(b.start)}%;height:${pct(b.end) - pct(b.start)}%;left:${(b.lane / b.lanes) * 100}%;width:${100 / b.lanes}%`;
-          const cls = ['blk', b.conflict ? 'is-conflict' : '', b.preview ? 'is-preview' : '', b.end - b.start <= 60 ? 'is-short' : ''].join(' ');
+          const cls = ['blk', b.conflict ? 'is-conflict' : '', b.preview ? 'is-preview' : '', isMon(b) ? 'is-monitoria' : '', b.end - b.start <= 60 ? 'is-short' : ''].join(' ');
           const label = `${b.title}, ${DAYS[b.day].long} ${fmtRange(b.start, b.end)}, ${b.sub}${b.conflict ? ', se cruza' : ''}`;
           if (b.preview) {
-            return `<div class="${cls}" style="${style}" aria-hidden="true"><span class="blk-title">${esc(b.title)}</span><span class="blk-sub">${fmtRange(b.start, b.end)}</span></div>`;
+            return `<div class="${cls}" style="${style}" aria-hidden="true"><span class="blk-title">${esc(b.title)}</span><span class="blk-sub">${fmtRange(b.start, b.end)}${isMon(b) ? ' · Monitoría' : ''}</span></div>`;
           }
           return `<button type="button" class="${cls}" style="${style}" data-action="open" data-key="${esc(b.key)}" aria-label="${esc(label)}">
             <span class="blk-title">${esc(b.title)}</span>
@@ -673,9 +705,10 @@ function componentSelect(subject, comp, entry, option) {
       }),
     )
     .join('');
-  const label = comp.displayLabel || 'Grupo';
+  const monOnly = subject.mode === 'monitoria';
+  const label = comp.displayLabel || (monOnly ? 'Monitoría' : 'Grupo');
   if (comp.groups.length === 1) {
-    return `<div class="comp-select is-single"><span>${esc(label)}</span><span class="comp-fixed">G${esc(comp.groups[0].label || '–')} · único grupo</span></div>`;
+    return `<div class="comp-select is-single"><span>${esc(label)}</span><span class="comp-fixed">G${esc(comp.groups[0].label || '–')} · ${monOnly ? 'única opción' : 'único grupo'}</span></div>`;
   }
   return `<label class="comp-select${pinned ? ' is-pinned' : ''}">
       <span>${esc(label)}${pinned ? icon('lock', 'tiny') : ''}</span>
@@ -690,7 +723,7 @@ function renderSelected(result, option) {
     return;
   }
   const cards = state.selection.map((entry) => {
-    const subject = subjectsByKey.get(entry.key);
+    const subject = viewOf(entry.key);
     if (!subject) {
       return `<article class="sel is-missing" style="--h:${hueOf(entry.key)}">
         <div class="sel-main"><div class="sel-title">${esc(entry.name || entry.key)}</div>
@@ -711,10 +744,18 @@ function renderSelected(result, option) {
       .join('<br>');
     const noSchedule = picks.length && picks.every((p) => !p.group.sessions.length);
     const partial = picks.some((p) => p.group.dates.length);
+    const monOnly = subject.mode === 'monitoria';
+    const modeSwitch = subjectsByKey.get(entry.key).monitoria
+      ? `<div class="mode-switch" role="group" aria-label="Qué incluir de ${esc(subject.displayName)}">
+          <button type="button" data-action="mode" data-key="${esc(subject.key)}" data-mode="" aria-pressed="${!monOnly}">Clase completa</button>
+          <button type="button" data-action="mode" data-key="${esc(subject.key)}" data-mode="monitoria" aria-pressed="${monOnly}">Solo monitoría</button>
+        </div>`
+      : '';
     return `<article class="sel${conflicts.length ? ' is-conflict' : ''}" style="--h:${hueOf(subject.key)}">
       <div class="sel-main">
-        <button type="button" class="sel-title" data-action="open" data-key="${esc(subject.key)}">${esc(subject.displayName)}</button>
+        <button type="button" class="sel-title" data-action="open" data-key="${esc(subject.key)}">${esc(subject.displayName)}${monOnly ? ' <span class="mon-tag">Solo monitoría</span>' : ''}</button>
         <div class="sel-meta">${[subject.code, minutes ? `${fmtHours(minutes)}/sem` : ''].filter(Boolean).map(esc).join(' · ')}</div>
+        ${modeSwitch}
         <div class="comp-selects">${subject.components.map((c) => componentSelect(subject, c, entry, option)).join('')}</div>
         ${conflictText ? `<div class="sel-note is-bad">${icon('alert', 'tiny')} ${conflictText}</div>` : ''}
         ${noSchedule ? `<div class="sel-note">${icon('info', 'tiny')} Sin horario definido en la oferta.</div>` : ''}
@@ -736,7 +777,7 @@ function renderActions(option) {
     option &&
     option.picks.length &&
     option.picks.every((p) => {
-      const subject = subjectsByKey.get(p.subjectKey);
+      const subject = viewOf(p.subjectKey);
       const comp = subject.components.find((c) => c.key === p.compKey);
       return comp.groups.length === 1 || selEntry(p.subjectKey)?.pins?.[p.compKey] === p.group.id;
     });
@@ -777,8 +818,11 @@ function openSubject(key) {
   const entry = selEntry(key);
   const option = currentOption();
   const others = option ? option.picks.filter((p) => p.subjectKey !== key) : [];
+  // Si ya está en el horario, se muestran los grupos con los que se planifica (completa o solo monitoría).
+  const view = entry ? viewOf(key) : subject;
+  const monOnly = view.mode === 'monitoria';
 
-  const comps = subject.components
+  const comps = view.components
     .map((comp) => {
       const chosen = option?.picks.find((p) => p.subjectKey === key && p.compKey === comp.key)?.group;
       const pinned = entry?.pins?.[comp.key];
@@ -802,15 +846,16 @@ function openSubject(key) {
           if (isPinned) action = `<button type="button" class="btn btn-small is-on" data-action="unpin" data-key="${esc(key)}" data-comp="${esc(comp.key)}">${icon('lock')}Fijado</button>`;
           else action = `<button type="button" class="btn btn-small" data-action="use-group" data-key="${esc(key)}" data-comp="${esc(comp.key)}" data-group="${esc(g.id)}">${isChosen ? 'Fijar este grupo' : 'Usar este grupo'}</button>`;
           return `<li class="g-card${isChosen ? ' is-chosen' : ''}">
-            <div class="g-head"><strong>Grupo ${esc(g.label || '–')}</strong>${isChosen ? '<span class="pill">En tu horario</span>' : ''}${comp.groups.length > 1 || !entry ? action : ''}</div>
-            <div class="g-when">${g.sessions.length ? g.sessions.map((s) => `<span>${DAYS[s.day].long} ${fmtRange(s.start, s.end)}</span>`).join('') : '<span class="muted">Sin horario definido</span>'}</div>
+            <div class="g-head"><strong>${monOnly ? 'Monitoría · ' : ''}${g.labels?.length > 1 ? 'Grupos' : 'Grupo'} ${esc(g.label || '–')}</strong>${isChosen ? '<span class="pill">En tu horario</span>' : ''}${comp.groups.length > 1 || !entry ? action : ''}</div>
+            <div class="g-when">${g.sessions.length ? g.sessions.map((s) => `<span${isMon(s) ? ' class="mon"' : ''}>${DAYS[s.day].long} ${fmtRange(s.start, s.end)}${isMon(s) && !monOnly ? ' <span class="mon-tag">Monitoría</span>' : ''}</span>`).join('') : '<span class="muted">Sin horario definido</span>'}</div>
+            ${g.labels?.length > 1 ? `<div class="g-facts">La misma monitoría para los grupos ${esc(`${g.labels.slice(0, -1).join(', ')} y ${g.labels.at(-1)}`)}.</div>` : ''}
             ${g.dates.length ? `<div class="g-dates">Solo estas fechas: ${g.dates.map(fmtDate).join(', ')}</div>` : ''}
             ${facts.length ? `<div class="g-facts">${facts.join(' · ')}</div>` : ''}
             ${fit}
           </li>`;
         })
         .join('');
-      return `${subject.components.length > 1 ? `<h4>${esc(comp.displayLabel)}</h4>` : ''}<ul class="g-list">${groups}</ul>`;
+      return `${view.components.length > 1 ? `<h4>${esc(comp.displayLabel)}</h4>` : ''}<ul class="g-list">${groups}</ul>`;
     })
     .join('');
 
@@ -830,11 +875,18 @@ function openSubject(key) {
     <div class="sheet-body">
       <dl class="facts">${facts.join('')}</dl>
       ${subject.programs.length ? `<div class="prog-list">${subject.programs.map((p) => `<span>${esc(p)}</span>`).join('')}</div>` : ''}
-      ${subject.components.length > 1 ? `<p class="muted small">Esta materia tiene ${subject.components.length} componentes; se inscribe un grupo de cada uno.</p>` : ''}
+      ${view.components.length > 1 ? `<p class="muted small">Esta materia tiene ${view.components.length} componentes; se inscribe un grupo de cada uno.</p>` : ''}
+      ${subject.monitoria ? `<p class="mon-note">${icon('info', 'tiny')} ${monOnly ? 'En tu horario está solo la monitoría (por ejemplo, si vas a ser monitor).' : `Tiene monitoría. Puedes agregar solo la monitoría, por ejemplo si vas a ser monitor${!entry && state.selection.length ? `: ${fitsSubject(subject, 'monitoria') ? 'cabe en tu horario' : 'se cruza con tu horario'}` : ''}.`}</p>` : ''}
       ${comps}
     </div>
     <footer class="sheet-foot">
-      ${entry ? `<button type="button" class="btn btn-danger-ghost" data-action="remove" data-key="${esc(key)}">${icon('trash')}Quitar del horario</button>` : `<button type="button" class="btn btn-primary" data-action="toggle" data-key="${esc(key)}">${icon('plus')}Agregar al horario</button>`}
+      ${
+        entry
+          ? `<button type="button" class="btn btn-danger-ghost" data-action="remove" data-key="${esc(key)}">${icon('trash')}Quitar del horario</button>
+             ${subject.monitoria ? `<button type="button" class="btn" data-action="mode" data-key="${esc(key)}" data-mode="${monOnly ? '' : 'monitoria'}">${monOnly ? 'Cambiar a clase completa' : 'Dejar solo la monitoría'}</button>` : ''}`
+          : `${subject.monitoria ? `<button type="button" class="btn" data-action="add-monitoria" data-key="${esc(key)}">${icon('plus')}Solo la monitoría</button>` : ''}
+             <button type="button" class="btn btn-primary" data-action="toggle" data-key="${esc(key)}">${icon('plus')}Agregar al horario</button>`
+      }
     </footer>
   </div>`);
 }
@@ -855,6 +907,7 @@ function openFileInfo() {
         <div><dt>Hoja</dt><dd>${esc(data.sheetName)}</dd></div>
         <div><dt>Contenido</dt><dd>${plural(data.stats.subjects, 'materia', 'materias')} · ${plural(data.stats.groups, 'grupo', 'grupos')}${data.stats.unscheduled ? ` · ${data.stats.unscheduled} sin horario` : ''}</dd></div>
         <div><dt>Programas</dt><dd>${data.programs.map(esc).join(', ')}</dd></div>
+        ${data.stats.monitorias ? `<div><dt>Monitorías</dt><dd>${plural(data.stats.monitorias, 'materia', 'materias')} (horas en rojo en el Excel)</dd></div>` : ''}
       </dl>
       ${warnings}
       <p class="muted small">Cuando publiquen una nueva versión del Excel, cárgala aquí: tu selección se conserva y verás qué grupos cambiaron. Los datos se guardan solo en este navegador.</p>
@@ -1158,7 +1211,7 @@ function acceptShare() {
   if (!shared) return;
   state.pendingShare = null;
   const selection = selectionFromShare(shared, subjectsByKey);
-  const items = selection.filter((e) => subjectsByKey.has(e.key)).map((e) => ({ subject: subjectsByKey.get(e.key), pins: e.pins }));
+  const items = selection.filter((e) => subjectsByKey.has(e.key)).map((e) => ({ subject: subjectView(subjectsByKey.get(e.key), e.mode), pins: e.pins }));
   const option = plan(items, state.prefs).options[0] || null;
   const proj = buildProjection({ id: newId(), name: uniqueName(shared.name), selection, option, offerFile: state.offer?.meta.fileName });
   state.projections.unshift(proj);
@@ -1171,18 +1224,20 @@ function acceptShare() {
 function exportIcs() {
   const option = currentOption();
   if (!option) return;
-  const entries = option.picks
-    .filter((p) => p.group.sessions.length)
-    .map((p) => {
-      const subject = subjectsByKey.get(p.subjectKey);
-      const comp = subject.components.find((c) => c.key === p.compKey);
-      return {
-        title: `${subject.displayName}${comp.displayLabel ? ` (${comp.displayLabel})` : ''}`,
-        group: p.group,
-        location: [p.group.sede, p.group.room].filter(Boolean).join(' · '),
-        description: `Código ${subject.code || '—'} · Grupo ${p.group.label || '—'}${p.group.teacher ? ` · ${p.group.teacher}` : ''}`,
-      };
+  const entries = option.picks.flatMap((p) => {
+    const subject = viewOf(p.subjectKey);
+    const comp = subject.components.find((c) => c.key === p.compKey);
+    const base = `${subject.displayName}${comp.displayLabel ? ` (${comp.displayLabel})` : ''}`;
+    const entry = (sessions, suffix) => ({
+      title: base + suffix,
+      group: { ...p.group, sessions },
+      location: [p.group.sede, p.group.room].filter(Boolean).join(' · '),
+      description: `Código ${subject.code || '—'} · Grupo ${p.group.label || '—'}${p.group.teacher ? ` · ${p.group.teacher}` : ''}`,
     });
+    const regular = p.group.sessions.filter((s) => !isMon(s));
+    const mon = p.group.sessions.filter(isMon);
+    return [regular.length && entry(regular, ''), mon.length && entry(mon, ' · Monitoría')].filter(Boolean);
+  });
   const ics = buildIcs(entries, 'Mi horario');
   const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -1221,6 +1276,14 @@ function handleAction(btn) {
     case 'toggle':
       if (isSelected(key)) removeSubject(key);
       else addSubject(key);
+      refreshAfterChange();
+      break;
+    case 'add-monitoria':
+      addSubject(key, {}, 'monitoria');
+      refreshAfterChange();
+      break;
+    case 'mode':
+      setMode(key, btn.dataset.mode);
       refreshAfterChange();
       break;
     case 'remove':

@@ -260,6 +260,7 @@ button {
 
 .notice-diff,
 .notice-share,
+.notice-stale,
 .notice-info {
   background: var(--accent-soft);
   border-color: transparent;
@@ -1347,6 +1348,18 @@ button.blk:hover {
   -webkit-line-clamp: 2;
 }
 
+/* Monitoría: mismo color de la materia, con rayas y borde punteado. Va antes de
+   is-conflict e is-preview para que esos estilos tengan prioridad. */
+.blk.is-monitoria {
+  border: 1.5px dashed hsl(var(--h) 55% var(--blk-edge-l));
+  background: repeating-linear-gradient(
+    135deg,
+    hsl(var(--h) var(--blk-s) var(--blk-l)) 0 7px,
+    color-mix(in srgb, hsl(var(--h) var(--blk-s) var(--blk-l)) 55%, var(--surface)) 7px 14px
+  );
+  box-shadow: none;
+}
+
 .blk.is-conflict {
   background: repeating-linear-gradient(135deg, var(--bad-soft) 0 6px, color-mix(in srgb, var(--bad) 22%, var(--bad-soft)) 6px 12px);
   box-shadow: inset 3px 0 0 var(--bad), inset 0 0 0 1px var(--bad);
@@ -2074,4 +2087,65 @@ button.blk:hover {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ------------------------------------------------------------ monitorías */
+.mon-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px dashed currentColor;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  vertical-align: 1px;
+  color: var(--muted);
+}
+
+.sel-title .mon-tag {
+  margin-left: 4px;
+  color: hsl(var(--h) 55% var(--blk-edge-l));
+}
+
+.mode-switch {
+  display: inline-flex;
+  margin-top: 8px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.mode-switch button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mode-switch button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(16 24 40 / 0.12), 0 0 0 1px var(--line);
+}
+
+.mon-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.mon-note .ico {
+  flex: none;
+  margin-top: 2px;
 }

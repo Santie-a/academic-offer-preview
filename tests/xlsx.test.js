@@ -39,3 +39,15 @@ test('rellena celdas combinadas', async () => {
 test('rechaza archivos que no son .xlsx', async () => {
   await assert.rejects(() => readWorkbook(new TextEncoder().encode('hola, esto es un csv')), /xlsx/);
 });
+
+test('lee el color de letra y el de cada tramo de un texto enriquecido', async () => {
+  const buf = makeXlsx([
+    ['HORA', 'MIXTA'],
+    [{ v: t(11), color: 'C00000' }, { color: 'C00000', runs: [{ text: '7:00\r\n' }, { text: '11:00', color: null }] }],
+  ]);
+  const { fmt, rows } = (await readWorkbook(buf)).sheets[0];
+  assert.equal(fmt[0]?.[0], undefined);
+  assert.deepEqual(fmt[1][0], { color: 'C00000', runs: null });
+  assert.equal(rows[1][1], '7:00\r\n11:00');
+  assert.deepEqual(fmt[1][1], { color: 'C00000', runs: [{ text: '7:00\r\n', color: undefined }, { text: '11:00', color: null }] });
+});

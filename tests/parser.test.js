@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseOffer, parseTime, parseDate, parsePrograms, parseSemester, titleCase, offerSignature, diffSignatures } from '../js/parser.js';
-import { HEADER, row, t } from './helpers.js';
+import { parseOffer, parseTime, parseDate, parsePrograms, parseSemester, titleCase, offerSignature, diffSignatures, isMonitoriaColor, subjectView, groupWhen } from '../js/parser.js';
+import { readWorkbook } from '../js/xlsx.js';
+import { plan } from '../js/scheduler.js';
+import { HEADER, row, t, makeXlsx } from './helpers.js';
 
 const wb = (rows) => ({ date1904: false, sheets: [{ name: 'Otra', hidden: false, rows: [['Categoria', 'Valor']] }, { name: 'OFERTA', hidden: false, rows }] });
 
@@ -126,4 +128,72 @@ test('advierte si las líneas de inicio y fin no coinciden', () => {
 test('unifica la mayúscula inicial del área', () => {
   const offer = parseOffer(wb([HEADER, row({ code: 1, name: 'A', area: 'ciclo básico matemáticas 1' })]));
   assert.equal(offer.subjects[0].area, 'Ciclo básico matemáticas 1');
+});
+
+// ---------------------------------------------------------------- monitorías
+
+const RED = 'C00000';
+const red = (cell) => ({ v: cell, color: RED });
+/** Marca en rojo las horas de un día (0 = lunes) de una fila creada con row(). */
+const markRed = (r, day) => {
+  r[10 + day * 2] = red(r[10 + day * 2]);
+  r[11 + day * 2] = red(r[11 + day * 2]);
+  return r;
+};
+const readXlsx = async (rows) => parseOffer(await readWorkbook(makeXlsx(rows)));
+
+test('isMonitoriaColor reconoce tonos de rojo', () => {
+  assert.equal(isMonitoriaColor('C00000'), true);
+  assert.equal(isMonitoriaColor('FF0000'), true);
+  assert.equal(isMonitoriaColor('00B050'), false);
+  assert.equal(isMonitoriaColor('000000'), false);
+  assert.equal(isMonitoriaColor(null), false);
+});
+
+test('las horas en rojo son monitoría y se pueden planificar solas', async () => {
+  const offer = await readXlsx([
+    HEADER,
+    markRed(row({ code: 1, name: 'CÁLCULO 1', group: 1, days: { 0: [11, 13], 2: [13, [14, 30]] } }), 0),
+    row({ code: 2, name: 'TOPOLOGÍA', group: 1, days: { 1: [9, [10, 30]] } }),
+  ]);
+  const calc = offer.subjects.find((s) => s.code === '1');
+  assert.deepEqual(calc.components[0].groups[0].sessions, [
+    { day: 0, start: 660, end: 780, kind: 'monitoria' },
+    { day: 2, start: 780, end: 870 },
+  ]);
+  assert.equal(offer.stats.monitorias, 1);
+  assert.equal(offer.subjects.find((s) => s.code === '2').monitoria, null);
+
+  const mon = subjectView(calc, 'monitoria');
+  assert.equal(mon.mode, 'monitoria');
+  assert.deepEqual(mon.components[0].groups.map((g) => [g.id, g.sessions, g.minutes]), [
+    ['c:1|CALCULO 1|1|monitoria', [{ day: 0, start: 660, end: 780, kind: 'monitoria' }], 120],
+  ]);
+  assert.equal(subjectView(calc), calc);
+  assert.match(groupWhen(calc.components[0].groups[0]), /0@660-780m/);
+  assert.ok(calc.search.includes('MONITORIA'));
+});
+
+test('grupos con la misma monitoría se unen y los tramos de texto conservan su color', async () => {
+  const g2 = row({ code: 3, name: 'MODELING', group: 2, days: { 1: [11, 13] } });
+  // Jueves: "7:00⏎11:00" con 7:00 en rojo (hereda de la celda) y 11:00 en negro.
+  g2[16] = { color: RED, runs: [{ text: '7:00\r\n' }, { text: '11:00', color: null }] };
+  g2[17] = { color: RED, runs: [{ text: '9:00\r\n' }, { text: '13:00', color: null }] };
+  const offer = await readXlsx([HEADER, markRed(row({ code: 3, name: 'MODELING', group: 1, days: { 0: [9, 11], 3: [7, 9] } }), 3), g2]);
+  assert.deepEqual(offer.warnings, []);
+  const s = offer.subjects[0];
+  assert.deepEqual(s.components[0].groups[1].sessions, [
+    { day: 1, start: 660, end: 780 },
+    { day: 3, start: 420, end: 540, kind: 'monitoria' },
+    { day: 3, start: 660, end: 780 },
+  ]);
+  const monGroups = s.monitoria.components[0].groups;
+  assert.equal(monGroups.length, 1);
+  assert.equal(monGroups[0].label, '1, 2');
+  assert.deepEqual(monGroups[0].labels, ['1', '2']);
+
+  // Solo monitoría: una sola opción con el jueves 7:00–9:00.
+  const result = plan([{ subject: subjectView(s, 'monitoria'), pins: {} }]);
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.options[0].picks[0].group.sessions, [{ day: 3, start: 420, end: 540, kind: 'monitoria' }]);
 });
